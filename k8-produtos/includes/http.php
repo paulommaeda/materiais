@@ -96,14 +96,14 @@ final class Http
             }
             if ($op === 'status') {
                 $order = Service::active($id, $person['ra']);
-                if ($order && ($order->cobranca_id || $order->link_pagamento_id || PayPayments::is_pay($order)) && (!$order->verificado_em || strtotime($order->verificado_em) < current_time('timestamp') - 60)) {
+                if ($order && ($order->cobranca_id || $order->link_pagamento_id || PayPayments::is_pay($order) || (InfinitePay::is_order($order) && !$order->checkout_url)) && (!$order->verificado_em || strtotime($order->verificado_em) < current_time('timestamp') - 60)) {
                     try {
                         $order = Service::sync_order($id, (int) $order->id);
                     } catch (\Throwable $e) {
                         // Mantém o último estado conhecido sem revelar respostas do provedor.
                     }
                 }
-                wp_send_json_success(['order' => $order ? Service::public_order($order) : null]);
+                wp_send_json_success(['order' => $order ? Service::public_order($order, $person['cpf_resp']) : null]);
             }
             throw new \InvalidArgumentException('Operação inválida.');
         } catch (\Throwable $e) {
@@ -274,8 +274,14 @@ final class Http
             Service::cancel_order($id, absint($data['pedido_id'] ?? 0), Support::text($data, 'motivo'), !empty($data['confirmar_sem_cobranca']));
         } elseif ($op === 'reconcile') {
             $order_id = absint($data['pedido_id'] ?? 0);
-            Service::reconcile($id, $order_id, Support::text($data, 'cobranca_id'));
             $order = Service::order($id, $order_id);
+            if (InfinitePay::is_order($order)) {
+                $order = InfinitePay::confirm($order, ['order_nsu' => $order->pagamento_referencia,
+                    'transaction_nsu' => Support::text($data, 'transaction_nsu'), 'slug' => Support::text($data, 'slug')]);
+            } else {
+                Service::reconcile($id, $order_id, Support::text($data, 'cobranca_id'));
+                $order = Service::order($id, $order_id);
+            }
             return ['message' => 'Transação consultada. Situação registrada no pedido #' . $order->id . ': ' . ($order->status_pagamento ?: 'Pendente') . '.',
                 'pagamento' => $order->status_pagamento ?: 'Pendente'];
         } elseif ($op === 'settings') {
@@ -289,7 +295,8 @@ final class Http
     private static function settings(array $data): void
     {
         $gateway = Support::text($data, 'gateway') ?: PayPayments::gateway();
-        if (!in_array($gateway, ['cob', 'pay'], true)) throw new \InvalidArgumentException('Escolha COB ou PAY para as novas compras.');
+        if (!in_array($gateway, ['cob', 'pay', 'infinitepay'], true)) throw new \InvalidArgumentException('Escolha um provedor para as novas compras.');
+        $infinitepay = InfinitePay::settings($data, $gateway === 'infinitepay');
         $pay_credentials = [];
         foreach (['production', 'sandbox'] as $environment) {
             foreach (['client_id', 'client_secret', 'aes_key'] as $name) {
@@ -339,6 +346,7 @@ final class Http
         // Valida tudo antes de alterar as opções.
         update_option('k8prod_students', $map, false);
         foreach ($pay_credentials as $key => $value) update_option($key, $value, false);
+        update_option('k8prod_infinitepay', $infinitepay, false);
         update_option('k8prod_gateway', $gateway, false);
         foreach (array_merge($urls, $paths) as $key => $value) {
             update_option('k8prod_' . $key, $value, false);

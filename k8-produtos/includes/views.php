@@ -97,6 +97,7 @@ final class Views
                     <label class="k8-check" data-k8-reminder-label hidden><input type="checkbox" name="lembrete_email" value="1" data-k8-reminder>Quero receber um lembrete por e-mail se não concluir esta compra.</label>
                     <p class="k8-muted" data-k8-email-state role="status" aria-live="polite"></p>
                 </fieldset>
+                <label class="k8-form" data-k8-infinite-phone hidden>Telefone do responsável (opcional)<input type="tel" name="infinitepay_telefone" autocomplete="tel" maxlength="22" placeholder="(DDD) telefone"></label>
                 <p class="k8-price" data-k8-price></p>
                 <p class="k8-muted" data-k8-payment-terms hidden></p>
                 <fieldset class="k8-form k8-form-grid" data-k8-pay-address hidden disabled>
@@ -110,7 +111,7 @@ final class Views
                     <label>Cidade<input name="pay_cidade" data-k8-address-field autocomplete="address-level2" maxlength="100" required></label>
                     <label>UF<select name="pay_uf" data-k8-address-field autocomplete="address-level1" required><option value="">Selecione</option><?php foreach (['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'] as $state) echo '<option value="' . $state . '">' . $state . '</option>'; ?></select></label>
                 </fieldset>
-                <div class="k8-methods"><button class="k8-btn" data-method="Pix" type="button" hidden>Pagar com Pix</button><button class="k8-btn secondary" data-method="Boleto" type="button" hidden>Boleto</button><button class="k8-btn secondary" data-method="Cartao" type="button" hidden>Cartão de crédito</button></div>
+                <div class="k8-methods"><button class="k8-btn" data-method="Pix" type="button" hidden>Pagar com Pix</button><button class="k8-btn secondary" data-method="Boleto" type="button" hidden>Boleto</button><button class="k8-btn secondary" data-method="Cartao" type="button" hidden>Cartão de crédito</button><button class="k8-btn" data-method="InfinitePay" type="button" hidden>Pagar com InfinitePay</button></div>
                 <button class="k8-btn" data-method="Cortesia" type="button" hidden>Finalizar sem custo</button>
             </div>
             <div data-k8-status aria-live="polite"></div>
@@ -346,7 +347,13 @@ final class Views
         $rows = $wpdb->get_results($wpdb->prepare("SELECT p.* FROM $table p WHERE $where ORDER BY p.id DESC LIMIT 50 OFFSET %d", ($page - 1) * 50));
         self::table_start(['Pedido', 'Aluno', 'Responsável', 'Pagamento', 'Ações']);
         foreach ($rows as $o) {
-            echo '<tr><td>#' . (int) $o->id . '<br><small>' . esc_html($o->criado_em) . '</small></td><td><strong>' . esc_html($o->nome_aluno) . '</strong><br>RA ' . esc_html($o->ra) . ' · ' . esc_html($o->turma) . '</td><td>' . esc_html($o->nome_resp) . '</td><td>' . esc_html(self::currency($o->valor)) . '<br>' . esc_html($o->metodo) . '<br><small>' . (PayPayments::is_pay($o) ? 'PAY — ' . esc_html($o->pagamento_ambiente === 'production' ? 'produção' : 'teste') : 'COB / legado') . '</small><br><span class="k8-badge">' . esc_html($o->status_pagamento ?: $o->status) . '</span></td><td>';
+            $infinite = InfinitePay::is_order($o);
+            $provider = $infinite ? 'InfinitePay' : (PayPayments::is_pay($o) ? 'PAY — ' . ($o->pagamento_ambiente === 'production' ? 'produção' : 'teste') : 'COB / legado');
+            echo '<tr><td>#' . (int) $o->id . '<br><small>' . esc_html($o->criado_em) . '</small></td><td><strong>' . esc_html($o->nome_aluno) . '</strong><br>RA ' . esc_html($o->ra) . ' · ' . esc_html($o->turma) . '</td><td>' . esc_html($o->nome_resp) . '</td><td>' . esc_html(self::currency($o->valor)) . '<br>' . esc_html($o->metodo) . '<br><small>' . esc_html($provider) . '</small><br><span class="k8-badge">' . esc_html($o->status_pagamento ?: $o->status) . '</span></td><td>';
+            if ($infinite) {
+                echo '<p>Referência InfinitePay: ' . esc_html($o->pagamento_referencia) . '</p>';
+                if ($o->infinitepay_transaction) echo '<p>Transação: ' . esc_html($o->infinitepay_transaction) . ($o->infinitepay_parcelas ? ' · ' . (int) $o->infinitepay_parcelas . 'x' : '') . '</p>';
+            }
             if ($o->cartao_parcelas_max) echo '<p class="k8-muted">Cartão: até ' . (int) $o->cartao_parcelas_max . ' parcela(s).</p>';
             if (PayPayments::is_pay($o) && !$o->erro_mensagem) echo '<p class="k8-muted">Referência PAY: ' . esc_html(PayPayments::reference($o)) . '</p>';
             if (PayPayments::is_pay($o) && $o->pay_checkout_id) echo '<p class="k8-muted">ID do checkout PAY: ' . esc_html($o->pay_checkout_id) . '</p>';
@@ -364,15 +371,28 @@ final class Views
                 echo '<p>Situação registrada no pedido: ' . esc_html($consultation['situacao_pedido'] ?? '') . '</p></details>';
             }
             if ($o->erro_mensagem) {
-                echo '<details><summary>Detalhes da tentativa</summary><p>' . esc_html($o->erro_mensagem) . '</p><p>Referência na K8: ' . esc_html(PayPayments::is_pay($o) ? PayPayments::reference($o) : (CardPayments::is_link($o) ? CardPayments::reference($o) : 'K8P-' . (int) $o->id)) . '</p></details>';
+                echo '<details><summary>Detalhes da tentativa</summary><p>' . esc_html($o->erro_mensagem) . '</p>';
+                if (!$infinite) echo '<p>Referência na K8: ' . esc_html(PayPayments::is_pay($o) ? PayPayments::reference($o) : (CardPayments::is_link($o) ? CardPayments::reference($o) : 'K8P-' . (int) $o->id)) . '</p>';
+                echo '</details>';
             }
-            if (($o->cobranca_id || $o->link_pagamento_id || PayPayments::is_pay($o)) && $o->status_pagamento !== 'Cancelada' && (PayPayments::is_pay($o) || $o->status_pagamento !== 'Paga')) {
+            if (($o->cobranca_id || $o->link_pagamento_id || PayPayments::is_pay($o) || $infinite) && $o->status_pagamento !== 'Cancelada' && (PayPayments::is_pay($o) || $o->status_pagamento !== 'Paga')) {
                 $checkout_url = Service::public_order($o)['redirect'];
-                if ($checkout_url) echo '<a href="' . esc_url($checkout_url) . '" target="_blank" rel="noopener">Abrir checkout K8</a>';
-                self::form('sync', (int) $p->id);
-                echo '<input type="hidden" name="pedido_id" value="' . (int) $o->id . '">';
-                self::button('Consultar este pedido');
-                echo '</form>';
+                if ($checkout_url) echo '<a href="' . esc_url($checkout_url) . '" target="_blank" rel="noopener noreferrer">Abrir checkout ' . ($infinite ? 'InfinitePay' : 'K8') . '</a>';
+                if (!$infinite || (!$o->checkout_url && !InfinitePay::expired($o))) {
+                    self::form('sync', (int) $p->id);
+                    echo '<input type="hidden" name="pedido_id" value="' . (int) $o->id . '">';
+                    self::button($infinite ? 'Retomar geração do link' : 'Consultar este pedido');
+                    echo '</form>';
+                }
+                if ($infinite) {
+                    echo '<details><summary>Conferir pagamento na InfinitePay</summary><p>Use os identificadores da transação e da fatura para conferir um pagamento já realizado.</p>';
+                    self::form('reconcile', (int) $p->id);
+                    echo '<input type="hidden" name="pedido_id" value="' . (int) $o->id . '">';
+                    self::field('transaction_nsu', 'Transação (transaction_nsu)', '', 'text', 'required maxlength="100"');
+                    self::field('slug', 'Fatura (slug)', '', 'text', 'required maxlength="190"');
+                    self::button('Conferir pagamento');
+                    echo '</form></details>';
+                }
             }
             if (PayPayments::is_pay($o) && !in_array($o->status_pagamento, ['Paga', 'Cancelada'], true)) {
                 echo '<details><summary>Vincular transação PAY existente</summary><p>Se o pagamento já foi feito, informe o ID da transação exibido no PAY. A consulta precisa confirmar pedido, comprador, valor e forma de pagamento. Não faça outro pagamento para corrigir o retorno.</p>';
@@ -382,7 +402,7 @@ final class Views
                 self::button('Conferir e vincular transação PAY');
                 echo '</form></details>';
             }
-            if ($o->status === 'verificacao' && !$o->cobranca_id && !$o->link_pagamento_id && !PayPayments::is_pay($o)) {
+            if (!$infinite && $o->status === 'verificacao' && !$o->cobranca_id && !$o->link_pagamento_id && !PayPayments::is_pay($o)) {
                 echo '<details><summary>' . (CardPayments::is_link($o) ? 'Vincular link de cartão existente' : 'Vincular cobrança existente') . '</summary>';
                 self::form('reconcile', (int) $p->id);
                 echo '<input type="hidden" name="pedido_id" value="' . (int) $o->id . '">';
@@ -395,7 +415,9 @@ final class Views
                 self::form('cancel', (int) $p->id);
                 echo '<input type="hidden" name="pedido_id" value="' . (int) $o->id . '">';
                 self::field('motivo', 'Motivo do cancelamento', '', 'text', 'required minlength="5"');
-                if (PayPayments::is_pay($o)) {
+                if ($infinite) {
+                    echo '<label class="k8-check"><input type="checkbox" name="confirmar_sem_cobranca" value="1" required>Conferi na InfinitePay que o link venceu e o pedido está sem pagamento.</label>';
+                } elseif (PayPayments::is_pay($o)) {
                     echo '<p class="k8-muted">Encerre o checkout no painel PAY antes de liberar outra compra. Este botão não solicita estorno de pagamento.</p><label class="k8-check"><input type="checkbox" name="confirmar_sem_cobranca" value="1" required>Conferi e encerrei no PAY este checkout; não existe pagamento confirmado nem checkout ativo para esta tentativa.</label>';
                 } elseif ($o->status === 'verificacao' && !$o->cobranca_id && !$o->link_pagamento_id) {
                     echo '<label class="k8-check"><input type="checkbox" name="confirmar_sem_cobranca" value="1" required>Conferi no painel K8 e não há link nem cobrança ativa para esta tentativa.</label>';
@@ -822,7 +844,17 @@ final class Views
         self::shell();
         echo '<h1>Configurações K8</h1>';
         self::form('settings', 0);
-        echo '<section class="k8-card"><h2>Novas compras</h2><label>Provedor de pagamento<select name="gateway"><option value="cob" ' . selected(PayPayments::gateway(), 'cob', false) . '>K8 COB</option><option value="pay" ' . selected(PayPayments::gateway(), 'pay', false) . '>K8 PAY — checkout hospedado v2</option></select></label><p>Cartão, Pix e boleto novos usam o provedor escolhido. Cada pedido anterior continua no seu provedor de origem.</p><label class="k8-check"><input type="checkbox" name="producao" value="1" ' . checked(get_option('k8p_producao', '0'), '1', false) . '>Usar ambiente de produção</label></section>';
+        echo '<section class="k8-card"><h2>Novas compras</h2><label>Provedor de pagamento<select name="gateway">';
+        foreach (['cob' => 'K8 COB', 'pay' => 'K8 PAY — checkout hospedado v2', 'infinitepay' => 'InfinitePay'] as $key => $label) {
+            echo '<option value="' . esc_attr($key) . '" ' . selected(PayPayments::gateway(), $key, false) . '>' . esc_html($label) . '</option>';
+        }
+        echo '</select></label><p>A seleção vale para novos pedidos.</p><label class="k8-check"><input type="checkbox" name="producao" value="1" ' . checked(get_option('k8p_producao', '0'), '1', false) . '>Usar ambiente de produção da K8</label></section>';
+        $ip = (array) get_option('k8prod_infinitepay', []);
+        echo '<section class="k8-card"><h2>Checkout InfinitePay</h2><p>Ative o Checkout Integrado na conta InfinitePay. A chave permite gerar links reais de pagamento único com vencimento.</p>';
+        self::field('infinitepay_handle', 'InfiniteTag da loja', $ip['handle'] ?? '', 'text', 'autocomplete="off"');
+        self::field('infinitepay_key', 'Chave de API da InfinitePay', '', 'password', 'autocomplete="new-password"');
+        if (!empty($ip['key'])) echo '<p>Chave cadastrada. Preencha o campo apenas para substituí-la.</p>';
+        echo '<p>O cartão é obrigatório e o Pix acompanha a configuração do produto. Produtos apenas com Pix ou boleto precisam de um provedor K8. Na InfinitePay, as parcelas e taxas seguem a conta do lojista. As faixas de parcelamento por produto e data se aplicam à K8.</p></section>';
         foreach (['production' => 'PAY — produção', 'sandbox' => 'PAY — testes (sandbox)'] as $environment => $title) {
             echo '<section class="k8-card"><h2>' . esc_html($title) . '</h2><p>' . (PayClient::configured($environment) ? 'Credenciais cadastradas.' : 'Credenciais ainda não cadastradas.') . ' Deixe os campos vazios para manter os valores existentes.</p>';
             $prefix = 'pay_' . ($environment === 'sandbox' ? 'sandbox_' : '');

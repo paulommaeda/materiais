@@ -77,9 +77,12 @@ final class Service
             }
         }
         $terms = PaymentTerms::current($product);
+        $gateway = PayPayments::gateway();
         $quote = $terms + ['original' => $base, 'valor' => $value,
-            'gateway' => PayPayments::gateway(), 'endereco_boleto' => PayPayments::gateway() === 'pay',
-            'pagamento_ambiente' => PayClient::environment(),
+            'gateway' => $gateway, 'endereco_boleto' => $gateway === 'pay',
+            'pagamento_ambiente' => $gateway === 'infinitepay' ? 'production' : PayClient::environment(),
+            'telefone_cadastrado' => $gateway === 'infinitepay' && $value > 0 && Students::checkout_phone($person) !== '',
+            'cupom_fim' => $coupon_applied ? $coupon->validade : null,
             'valor_apos_data' => $promotion ? $dated['valor'] : $base,
             'promocao_id' => $promotion ? (int) $promotion->id : null,
             'promocao_titulo' => $promotion ? $promotion->titulo : null,
@@ -91,7 +94,7 @@ final class Service
             'refresh_after' => min(Discounts::refresh_after([(int) $product->id]), PaymentTerms::refresh_after([(int) $product->id]))];
         $quote['chave_preco'] = hash('sha256', wp_json_encode([$product->id, $person['turma'], $base, $value,
             $quote['valor_apos_data'], $quote['promocao_id'], $quote['promocao_fim'], $quote['cupom'], $quote['percentual'],
-            $terms['formas_pagamento'], $terms['parcelas_cartao_max'], $terms['parcelamento_regra_id'], $terms['parcelamento_fim'], $quote['gateway'], $quote['pagamento_ambiente']]));
+            $terms['formas_pagamento'], $terms['parcelas_cartao_max'], $terms['parcelamento_regra_id'], $terms['parcelamento_fim'], $quote['gateway'], $quote['pagamento_ambiente'], $quote['cupom_fim']]));
         return $quote;
     }
 
@@ -131,27 +134,37 @@ final class Service
             $orders = Support::table('pedidos');
             $existing = self::active((int) $product->id, $person['ra']);
             if ($existing) {
-                return self::public_order($existing);
+                return self::public_order($existing, $person['cpf_resp']);
             }
-            if (!in_array($method, ['Pix', 'Boleto', 'Cartao', 'Cortesia'], true)) {
+            if (!in_array($method, ['Pix', 'Boleto', 'Cartao', 'Cortesia', 'InfinitePay'], true)) {
                 throw new \InvalidArgumentException('Escolha uma forma de pagamento válida.');
             }
             $quote = self::quote($product, $person, $code);
             if ($price_key !== null && !hash_equals($quote['chave_preco'], $price_key)) {
                 throw new \InvalidArgumentException('O preço ou as condições de pagamento mudaram. Confira os dados atualizados e confirme novamente.');
             }
-            if ($quote['valor'] > 0 && !in_array($method, $quote['formas_pagamento'], true)) {
+            $infinite = $quote['valor'] > 0 && $quote['gateway'] === 'infinitepay';
+            $allowed = $infinite ? ($quote['formas_pagamento'] ? ['InfinitePay'] : []) : $quote['formas_pagamento'];
+            if ($quote['valor'] > 0 && !in_array($method, $allowed, true)) {
                 throw new \InvalidArgumentException('Esta forma de pagamento não está disponível para este produto.');
             }
             if (($quote['valor'] <= 0) !== ($method === 'Cortesia')) {
                 throw new \InvalidArgumentException('Confira o valor e escolha a opção de pagamento correspondente.');
             }
             $pay = $quote['valor'] > 0 && $quote['gateway'] === 'pay';
-            $environment = $quote['valor'] > 0 ? PayClient::environment() : null;
+            $environment = $quote['valor'] > 0 ? $quote['pagamento_ambiente'] : null;
+            if ($infinite && $quote['valor'] < 1) throw new \InvalidArgumentException('O pagamento mínimo na InfinitePay é R$ 1,00.');
+            $infinite_handle = $infinite ? InfinitePay::settings([], true)['handle'] : '';
             $buyer = $pay ? PayPayments::buyer($method, $contact) : [];
+            if ($infinite) $buyer = InfinitePay::customer($person, $contact);
             $email_fields = Emails::contact($product, $person, $contact, $code, true);
-            $client = $quote['valor'] > 0 ? ($pay ? new PayClient($environment) : new Client($environment)) : null;
-            $id = Support::transaction(static function () use ($wpdb, $product, $person, $quote, $method, $orders, $email_fields, $pay, $environment, $buyer) {
+            if ($infinite && isset($buyer['email'])) $email_fields['email_responsavel'] = $buyer['email'];
+            $client = $quote['valor'] > 0 && !$infinite ? ($pay ? new PayClient($environment) : new Client($environment)) : null;
+            if ($infinite) $origin = 'infinitepay';
+            elseif ($pay) $origin = 'pay_checkout';
+            elseif ($quote['valor'] > 0) $origin = $method === 'Cartao' ? 'k8_link' : 'k8';
+            else $origin = $quote['cupom'] ? 'cupom_gratuito' : ($quote['promocao_id'] ? 'promocao_data' : 'gratuito');
+            $id = Support::transaction(static function () use ($wpdb, $product, $person, $quote, $method, $orders, $email_fields, $pay, $environment, $buyer, $infinite, $infinite_handle, $origin) {
                 if ($quote['cupom']) {
                     $coupons = Support::table('cupons');
                     $affected = Support::must($wpdb->query($wpdb->prepare("UPDATE $coupons SET usado_count = usado_count + 1
@@ -169,22 +182,31 @@ final class Service
                     'promocao_id' => $quote['promocao_id'], 'promocao_titulo' => $quote['promocao_titulo'],
                     'promocao_fim' => $quote['promocao_fim'], 'valor_apos_data' => $quote['valor_apos_data'],
                     'cupom_reservado' => $quote['cupom'] ? 1 : 0,
-                    'origem' => $quote['valor'] > 0 ? ($pay ? 'pay_checkout' : ($method === 'Cartao' ? 'k8_link' : 'k8')) : ($quote['cupom'] ? 'cupom_gratuito' : ($quote['promocao_id'] ? 'promocao_data' : 'gratuito')),
+                    'origem' => $origin,
                     'pagamento_ambiente' => $environment, 'pay_comprador' => $pay ? wp_json_encode($buyer) : null,
                     'cartao_parcelas_max' => $method === 'Cartao' ? $quote['parcelas_cartao_max'] : null,
                     'parcelamento_regra_id' => $method === 'Cartao' ? $quote['parcelamento_regra_id'] : null,
                     'parcelamento_regra_titulo' => $method === 'Cartao' ? $quote['parcelamento_titulo'] : null,
                     'parcelamento_regra_fim' => $method === 'Cartao' ? $quote['parcelamento_fim'] : null,
-                    'pagamento_referencia' => $pay ? wp_generate_uuid4() : ($method === 'Cartao' ? bin2hex(random_bytes(16)) : null),
+                    'pagamento_referencia' => ($infinite || $pay) ? wp_generate_uuid4() : ($method === 'Cartao' ? bin2hex(random_bytes(16)) : null),
                     'metodo' => $method, 'status' => $quote['valor'] <= 0 ? 'gerado' : 'iniciado',
                     'status_pagamento' => $quote['valor'] <= 0 ? 'Paga' : null, 'criado_em' => current_time('mysql'),
                 ])));
                 $order_id = (int) $wpdb->insert_id;
+                if ($infinite) {
+                    $payload = InfinitePay::payload(self::order((int) $product->id, $order_id), $product, $buyer,
+                        $quote['formas_pagamento'], $infinite_handle, $quote['cupom_fim']);
+                    Support::must($wpdb->update($orders, ['infinitepay_payload' => wp_json_encode($payload)], ['id' => $order_id]));
+                }
                 Emails::attach((int) $email_fields['email_carrinho_id'], $order_id);
                 return $order_id;
             });
             if ($quote['valor'] <= 0) {
                 return self::public_order(self::order((int) $product->id, $id));
+            }
+            if ($infinite) {
+                try { return self::public_order(self::sync_order((int) $product->id, $id)); }
+                catch (\Throwable $e) { throw new \RuntimeException('Pedido #' . $id . ' registrado. Atualize a situação para retomar o checkout InfinitePay.'); }
             }
             $request_started = false;
             try {
@@ -232,18 +254,23 @@ final class Service
         });
     }
 
-    public static function public_order(object $order): array
+    public static function public_order(object $order, ?string $guardian = null): array
     {
         global $wpdb;
         $deliveries = Support::table('entregas');
-        return ['id' => (int) $order->id, 'valor' => (float) $order->valor, 'metodo' => $order->metodo,
+        $infinite = InfinitePay::is_order($order);
+        $expired = $infinite && $order->status_pagamento !== 'Paga' && InfinitePay::expired($order);
+        $other_buyer = $infinite && $guardian !== null && Support::cpf($order->cpf_resp) !== $guardian;
+        return ['provedor' => $infinite ? 'InfinitePay' : 'K8', 'checkout_expirado' => $expired, 'outro_comprador' => $other_buyer,
+            'parcelas_pagas' => $infinite && $order->infinitepay_parcelas ? (int) $order->infinitepay_parcelas : null,
+            'id' => (int) $order->id, 'valor' => (float) $order->valor, 'metodo' => $order->metodo,
             'parcelas_cartao_max' => $order->cartao_parcelas_max !== null ? (int) $order->cartao_parcelas_max : null,
             'parcelamento_titulo' => $order->parcelamento_regra_titulo ?? null,
             'valor_original' => (float) ($order->valor_original ?? $order->valor),
             'promocao_titulo' => $order->promocao_titulo ?? null,
             'status' => $order->status, 'pagamento' => $order->status_pagamento ?: 'Pendente',
-            'redirect' => !in_array($order->status_pagamento, ['Paga', 'Cancelada'], true)
-                ? ((PayPayments::is_pay($order) || CardPayments::is_link($order)) ? ($order->checkout_url ?: null) : ($order->cobranca_id ? Client::checkout($order->cobranca_id, $order->pagamento_ambiente ?? null) : null)) : null,
+            'redirect' => !$other_buyer && !$expired && !in_array($order->status_pagamento, ['Paga', 'Cancelada'], true)
+                ? (($infinite || PayPayments::is_pay($order) || CardPayments::is_link($order)) ? ($order->checkout_url ?: null) : ($order->cobranca_id ? Client::checkout($order->cobranca_id, $order->pagamento_ambiente ?? null) : null)) : null,
             'entregas' => $wpdb->get_results($wpdb->prepare("SELECT semestre,status,entregue_em FROM $deliveries WHERE pedido_id = %d AND produto_id = %d ORDER BY semestre", $order->id, $order->produto_id))];
     }
 
@@ -253,6 +280,18 @@ final class Service
             global $wpdb;
             $order = self::order($product, $id);
             if ($order->status_pagamento === 'Cancelada' || ($order->status_pagamento === 'Paga' && !PayPayments::is_pay($order))) {
+                return $order;
+            }
+            if (InfinitePay::is_order($order)) {
+                if (!$order->checkout_url && !InfinitePay::expired($order)) {
+                    try { InfinitePay::create_link($order); }
+                    catch (\Throwable $e) {
+                        Support::must($wpdb->update(Support::table('pedidos'), ['status' => 'verificacao', 'erro_mensagem' => $e->getMessage(),
+                            'verificado_em' => current_time('mysql')], ['id' => $id]));
+                        throw $e;
+                    }
+                    return self::order($product, $id);
+                }
                 return $order;
             }
             if (PayPayments::is_pay($order)) {
@@ -460,13 +499,19 @@ final class Service
             global $wpdb;
             $order = self::order($product, $id);
             $manual_pay_note = null;
+            if (InfinitePay::is_order($order) && $order->status_pagamento !== 'Cancelada') {
+                if ($order->status_pagamento === 'Paga') throw new \InvalidArgumentException('Trate o estorno do pedido pago na conta InfinitePay.');
+                if (!InfinitePay::expired($order) || !$release_uncertain) {
+                    throw new \InvalidArgumentException('Aguarde o vencimento do link e confira na InfinitePay se houve pagamento antes de liberar outra compra.');
+                }
+            }
             if ($order->status_pagamento === 'Paga') {
                 throw new \InvalidArgumentException('Pedido pago: trate o reembolso diretamente na K8. O histórico é preservado.');
             }
             if ($order->status_pagamento === 'Cancelada') {
                 return;
             }
-            if ($order->status === 'verificacao' && !$order->cobranca_id && !$order->link_pagamento_id && !$order->pay_checkout_id && !$release_uncertain) {
+            if (!InfinitePay::is_order($order) && $order->status === 'verificacao' && !$order->cobranca_id && !$order->link_pagamento_id && !$order->pay_checkout_id && !$release_uncertain) {
                 throw new \InvalidArgumentException('Confira na K8 se existe cobrança e confirme a liberação manual da tentativa.');
             }
             if (PayPayments::is_pay($order)) {
@@ -520,6 +565,7 @@ final class Service
         Support::lock('order:' . $id, static function () use ($product, $id, $charge) {
             global $wpdb;
             $order = self::order($product, $id);
+            if (InfinitePay::is_order($order)) throw new \InvalidArgumentException('Informe os identificadores da transação e da fatura InfinitePay.');
             if (PayPayments::is_pay($order)) {
                 if ($order->status_pagamento === 'Cancelada') throw new \InvalidArgumentException('Pedido cancelado: confira o histórico e a transação no PAY antes de conciliar.');
                 try { self::apply_pay_update($order, PayPayments::synchronized($order, $charge), $charge); }

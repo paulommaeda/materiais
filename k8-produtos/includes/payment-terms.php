@@ -43,6 +43,16 @@ final class PaymentTerms
     {
         global $wpdb;
         if (!$products) return [];
+        if (PayPayments::gateway() === 'infinitepay') {
+            $result = [];
+            foreach ($products as $product) {
+                $methods = self::methods($product);
+                $allowed = in_array('Cartao', $methods, true) ? array_values(array_intersect($methods, ['Cartao', 'Pix'])) : [];
+                $result[$product->id] = ['formas_pagamento' => $allowed, 'parcelas_cartao_max' => null, 'parcelamento_regra_id' => null,
+                    'parcelamento_titulo' => null, 'parcelamento_fim' => null, 'gateway' => 'infinitepay'];
+            }
+            return $result;
+        }
         $ids = array_map('intval', array_column($products, 'id'));
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
         $today = Discounts::today($at);
@@ -160,7 +170,10 @@ final class PaymentTerms
 
     public static function render(array $terms): string
     {
-        if (in_array('Cartao', $terms['formas_pagamento'], true)) {
+        if (($terms['gateway'] ?? '') === 'infinitepay') {
+            $label = !$terms['formas_pagamento'] ? 'Consulte a secretaria para pagamento' :
+                (in_array('Pix', $terms['formas_pagamento'], true) ? 'Pix ou cartão pela InfinitePay' : 'Cartão pela InfinitePay');
+        } elseif (in_array('Cartao', $terms['formas_pagamento'], true)) {
             $label = $terms['parcelas_cartao_max'] > 1 ? 'Cartão em até ' . $terms['parcelas_cartao_max'] . 'x' : 'Cartão à vista';
             if ($terms['parcelamento_fim']) $label .= ' até ' . Discounts::date_label($terms['parcelamento_fim']);
         } else {

@@ -90,21 +90,31 @@ final class PayReturn
 
     public static function prepare_return(): void
     {
-        if (!isset($_GET['k8_pay_return'])) return;
+        $infinite = isset($_GET['infinitepay_return']);
+        if (!$infinite && !isset($_GET['k8_pay_return'])) return;
         if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE', true);
         nocache_headers();
         if (!headers_sent()) {
             header('Referrer-Policy: no-referrer');
             header('X-Robots-Tag: noindex, nofollow');
         }
-        $id = is_scalar($_GET['k8_pay_return']) ? absint($_GET['k8_pay_return']) : 0;
-        $token = isset($_GET['k8_pay_token']) && is_string($_GET['k8_pay_token']) ? wp_unslash($_GET['k8_pay_token']) : '';
-        $order = self::authorized($id, $token);
+        $input = wp_unslash($_GET);
+        $raw_id = $input[$infinite ? 'infinitepay_return' : 'k8_pay_return'];
+        $id = is_scalar($raw_id) ? absint($raw_id) : 0;
+        $order = $infinite ? InfinitePay::authorized($id, $input['ip_token'] ?? '', 'return') : self::authorized($id, $input['k8_pay_token'] ?? '');
         self::$view = ['valid' => false, 'paid' => false, 'cancelled' => false, 'retry' => null, 'store' => home_url('/')];
         if ($order) {
-            try { $order = self::sync($order, wp_unslash($_GET)); } catch (\Throwable $e) { /* Mensagem pública genérica, diagnóstico no painel. */ }
+            try {
+                if ($infinite) {
+                    if (isset($input['transaction_nsu'])) $order = InfinitePay::confirm($order, $input);
+                } else $order = self::sync($order, $input);
+            } catch (\Throwable $e) { /* O webhook também pode concluir a confirmação. */ }
+            $retry = $infinite ? InfinitePay::return_url($order) : self::urls($order)['URLRetorno'];
+            if ($infinite && isset($input['transaction_nsu'], $input['order_nsu'], $input['slug'])) {
+                $retry = add_query_arg(array_map('sanitize_text_field', array_intersect_key($input, array_flip(['transaction_nsu', 'order_nsu', 'slug']))), $retry);
+            }
             self::$view = ['valid' => true, 'paid' => $order->status_pagamento === 'Paga', 'cancelled' => $order->status_pagamento === 'Cancelada',
-                'retry' => self::urls($order)['URLRetorno'], 'store' => Storefront::url((int) $order->produto_id)];
+                'infinitepay' => $infinite, 'retry' => $retry, 'store' => Storefront::url((int) $order->produto_id)];
         }
         status_header($order ? 200 : 403);
         add_filter('template_include', static function () { return K8PROD_DIR . 'templates/pay-return.php'; }, 999);
@@ -118,6 +128,10 @@ final class PayReturn
         $title = $view['paid'] ? 'Pagamento confirmado' : ($view['cancelled'] ? 'Pagamento cancelado no PAY' : 'Pagamento em conferência');
         $message = $view['paid'] ? 'A confirmação do pagamento foi registrada. Volte à janela da loja para acompanhar seu pedido e a entrega.'
             : ($view['cancelled'] ? 'A consulta ao PAY informou cancelamento. Confira com a secretaria antes de qualquer nova compra.' : 'A loja ainda aguarda a confirmação pela consulta ao PAY. Se você já pagou, não repita o pagamento; atualize a confirmação ou fale com a secretaria.');
+        if (!empty($view['infinitepay']) && !$view['paid']) {
+            $title = $view['cancelled'] ? 'Pedido cancelado' : 'Pagamento em conferência';
+            $message = $view['cancelled'] ? 'Confira o pedido com a secretaria.' : 'A loja aguarda a confirmação da InfinitePay. Se você já pagou, atualize a confirmação ou fale com a secretaria.';
+        }
         $html = '<section class="k8prod k8-card"><h1>' . esc_html($title) . '</h1><p>' . esc_html($message) . '</p>';
         if (!$view['paid'] && !$view['cancelled']) $html .= '<p><a class="k8-btn" href="' . esc_url($view['retry']) . '" rel="noreferrer">Atualizar confirmação</a></p>';
         return $html . '<p><a class="k8-btn secondary" href="' . esc_url($view['store']) . '">Voltar à loja</a></p></section>';

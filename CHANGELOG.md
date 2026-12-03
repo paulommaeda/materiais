@@ -1,5 +1,11 @@
 # Alterações
 
+## Plugin 2.9.0
+
+- Acrescenta InfinitePay ao seletor de provedor para novas compras. A atualização respeita a configuração instalada. Os pedidos continuam vinculados à conta e ao provedor originais.
+- Envia o valor calculado pelo plugin, o nome do responsável identificado, o e-mail da compra e o telefone daquele responsável. Cada link aceita um pagamento e tem vencimento.
+- Registra a confirmação recebida por webhook ou retorno após conferir a referência, o método e o valor pela API. O painel também permite consultar a transação e a fatura. Reenvios da mesma confirmação são reconhecidos.
+
 ## Plugin 2.8.5
 
 - Confere o instrumento pelos campos Tipo e TipoPagamento do PAY, na consulta por ID e na busca automática. Um Tipo reconhecido pode confirmar cartão, Pix ou boleto mesmo quando TipoPagamento não está definido.

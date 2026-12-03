@@ -44,7 +44,7 @@ final class Emails
             'desconto' => 'Economia em reais', 'cupom' => 'Cupom aplicado, quando houver',
             'forma_pagamento' => 'Pix, boleto, cartão ou cortesia', 'parcelas' => 'Limite autorizado no cartão; não indica a quantidade escolhida na K8',
             'data_compra' => 'Data de criação do pedido ou carrinho', 'site' => 'Nome do site',
-            'link_pagamento' => 'Checkout K8 do pedido pendente; sem pedido, página do produto',
+            'link_pagamento' => 'Checkout do pedido pendente ou página do produto',
             'link_produto' => 'Página pública do produto', 'link_acompanhamento' => 'Página do produto para identificar o responsável e consultar o pedido',
             'link_descadastro' => 'Link para cancelar somente os lembretes deste produto',
         ];
@@ -267,7 +267,7 @@ final class Emails
         $config = self::settings($product);
         $is_order = property_exists($source, 'status_pagamento');
         $url = Storefront::url((int) $product->id);
-        $payment = $is_order ? (Service::public_order($source)['redirect'] ?: $url) : $url;
+        $payment = $is_order ? (Service::public_order($source, $type === 'carrinho' && $cart ? $cart->cpf_resp : null)['redirect'] ?: $url) : $url;
         if (!$is_order) {
             $person = ['ra' => $source->ra, 'cpf_resp' => $source->cpf_resp, 'nome_aluno' => $source->nome_aluno,
                 'nome_resp' => $source->nome_resp, 'turma' => $source->turma];
@@ -284,13 +284,16 @@ final class Emails
             'numero_pedido' => $is_order ? (string) $source->id : 'Ainda não gerado',
             'valor' => self::money($value), 'valor_original' => self::money($original), 'desconto' => self::money(max(0, $original - $value)),
             'cupom' => $is_order ? (string) $source->cupom_codigo : $quote['cupom'],
-            'forma_pagamento' => $is_order ? (PaymentTerms::labels()[$method] ?? 'Cortesia') : 'A escolher',
+            'forma_pagamento' => $is_order ? (PaymentTerms::labels()[$method] ?? $method) : 'A escolher',
             'parcelas' => $method === 'Cartao' ? ($count > 1 ? 'Até ' . $count . 'x' : 'À vista') : ($is_order ? 'À vista' : 'Conforme a forma de pagamento'),
             'data_compra' => $is_order ? mysql2date('d/m/Y H:i', $source->criado_em) : get_date_from_gmt($source->criado_em, 'd/m/Y H:i'),
             'site' => wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES),
             'link_pagamento' => $payment, 'link_produto' => $url, 'link_acompanhamento' => $url,
             'link_descadastro' => $cart ? self::unsubscribe_url($cart) : '',
         ];
+        if ($is_order && InfinitePay::is_order($source)) {
+            $values['parcelas'] = $source->infinitepay_parcelas ? (int) $source->infinitepay_parcelas . 'x' : 'Conforme o checkout InfinitePay';
+        }
         if ($type === 'carrinho' && $cart) {
             $values['nome_responsavel'] = $cart->nome_resp;
             $values['email_responsavel'] = $cart->email;
@@ -365,10 +368,10 @@ final class Emails
                     if (property_exists($source, 'status_pagamento')) {
                         if ($source->cobranca_id || $source->link_pagamento_id || PayPayments::is_pay($source)) $source = Service::sync_order((int) $product->id, (int) $source->id);
                         if (in_array($source->status, ['iniciado', 'verificacao'], true)) {
-                            throw new \RuntimeException('O pedido aguarda conferência do pagamento na K8.');
+                            throw new \RuntimeException('O pedido aguarda conferência do pagamento.');
                         }
                         $eligible = $source->status === 'gerado' && in_array($source->status_pagamento, ['Pendente', 'Inadimplente'], true)
-                            && (bool) Service::public_order($source)['redirect'];
+                            && (bool) Service::public_order($source, $cart->cpf_resp)['redirect'];
                     }
                 }
             }

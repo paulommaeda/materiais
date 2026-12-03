@@ -58,6 +58,6 @@ def build(slug, kind, header, name, description):
 
 if __name__ == '__main__':
     assert (ROOT / 'k8-produtos/includes/update-channel.php').read_bytes() == (ROOT / 'bmt-educacional/update-channel.php').read_bytes(), 'Sincronize o canal de atualização nos dois componentes.'
-    build('k8-produtos', 'plugin', 'k8-produtos.php', 'K8 Produtos, Alunos, Cobranças e Entregas', '<p>Cartão, Pix e boleto pelo K8 PAY com consulta por ID, confirmação e retorno; histórico COB preservado. Catálogo, alunos, cupons, estoque, entregas e e-mails por produto.</p>')
+    build('k8-produtos', 'plugin', 'k8-produtos.php', 'K8 Produtos, Alunos, Cobranças e Entregas', '<p>Checkout K8 ou InfinitePay com dados do responsável e confirmação automática. Catálogo, alunos, preços por data, cupons, estoque, entregas e e-mails por produto.</p>')
     build('bmt-educacional', 'theme', 'style.css', 'BMT Educacional', '<p>Site BMT Comercial com catálogo integrado de materiais didáticos, paradidáticos e eventos escolares.</p>')
 

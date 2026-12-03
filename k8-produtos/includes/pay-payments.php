@@ -7,7 +7,8 @@ final class PayPayments
 {
     public static function gateway(): string
     {
-        return get_option('k8prod_gateway', 'cob') === 'pay' ? 'pay' : 'cob';
+        $gateway = get_option('k8prod_gateway', 'cob');
+        return in_array($gateway, ['pay', 'infinitepay'], true) ? $gateway : 'cob';
     }
 
     public static function is_pay(object $order): bool { return $order->origem === 'pay_checkout'; }

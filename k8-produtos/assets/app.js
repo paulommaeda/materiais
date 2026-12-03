@@ -43,15 +43,15 @@
     try { if (paymentWindow && !paymentWindow.closed) paymentWindow.close(); }
     catch (_) { /* A janela pode ter sido fechada pelo navegador. */ }
   }
-  function preparePaymentWindow() {
+  function preparePaymentWindow(provider) {
     let paymentWindow = null;
     try {
       // Abrir durante o clique, antes da requisição, evita o bloqueio de pop-ups.
       paymentWindow = window.open('about:blank', '_blank', 'popup,width=1100,height=800');
       if (!paymentWindow) return null;
       paymentWindow.opener = null;
-      paymentWindow.document.title = 'Pagamento K8';
-      paymentWindow.document.body.textContent = 'Preparando seu pagamento na K8. Aguarde…';
+      paymentWindow.document.title = 'Pagamento ' + provider;
+      paymentWindow.document.body.textContent = 'Preparando seu pagamento na ' + provider + '. Aguarde…';
       return paymentWindow;
     } catch (_) {
       closePaymentWindow(paymentWindow);
@@ -197,6 +197,8 @@
     const emailBox = root.querySelector('[data-k8-email]');
     const emailInput = root.querySelector('[data-k8-email-input]');
     const reminderInput = root.querySelector('[data-k8-reminder]');
+    const phoneBox = root.querySelector('[data-k8-infinite-phone]');
+    const phone = phoneBox?.querySelector('input');
     const addressBox = root.querySelector('[data-k8-pay-address]');
     let addressRequired = false;
     function addressFields(method) {
@@ -208,7 +210,7 @@
       return emailBox && !emailBox.hidden ? {email_responsavel: emailInput.value.trim(), lembrete_email: reminderInput.checked ? '1' : '0'} : {};
     }
     function saveContact() {
-      if (!emailBox || emailBox.hidden || !state.token || !root.isConnected || (emailInput.value && !emailInput.checkValidity())) return Promise.resolve();
+      if (!emailBox || emailBox.hidden || emailBox.dataset.saveCart !== '1' || !state.token || !root.isConnected || (emailInput.value && !emailInput.checkValidity())) return Promise.resolve();
       const token = state.token;
       const fields = {...contactFields(), token, cupom: state.coupon};
       const box = root.querySelector('[data-k8-email-state]');
@@ -254,14 +256,18 @@
     }
     function showPrice(quote) {
       state.priceKey = quote.chave_preco;
+      const infinite = quote.gateway === 'infinitepay';
+      const allowInfinite = infinite && quote.valor > 0 && quote.formas_pagamento.includes('Cartao');
+      if (phoneBox) phoneBox.hidden = !allowInfinite || quote.telefone_cadastrado;
       addressRequired = Boolean(quote.endereco_boleto);
       if (addressBox && !addressRequired) { addressBox.hidden = true; addressBox.disabled = true; }
       if (emailBox) {
         const config = quote.email_checkout || {};
-        emailBox.hidden = !config.ativo;
+        emailBox.hidden = !config.ativo && !allowInfinite;
+        emailBox.dataset.saveCart = config.ativo ? '1' : '0';
         emailBox.dataset.required = config.obrigatorio ? '1' : '0';
         root.querySelector('[data-k8-reminder-label]').hidden = !config.lembrete_disponivel;
-        root.querySelector('[data-k8-email-info]').textContent = config.obrigatorio ? 'Enviaremos a confirmação para este e-mail quando o pagamento for confirmado.' : 'Informe seu e-mail caso queira receber o lembrete desta compra.';
+        root.querySelector('[data-k8-email-info]').textContent = config.obrigatorio ? 'Enviaremos a confirmação para este e-mail quando o pagamento for confirmado.' : (allowInfinite ? 'Seu e-mail pode ir preenchido no checkout da InfinitePay.' : 'Informe seu e-mail caso queira receber o lembrete desta compra.');
         if (!state.emailLoaded) {
           emailInput.value = config.email || '';
           reminderInput.checked = Boolean(config.lembrete);
@@ -278,13 +284,17 @@
       if (quote.cupom) price.append(node('span', `Cupom ${quote.cupom}: ${quote.percentual}%`, 'k8-promo-until'));
       const allowed = quote.formas_pagamento || [];
       root.querySelectorAll('.k8-methods [data-method]').forEach(button => {
-        button.hidden = quote.valor <= 0 || !allowed.includes(button.dataset.method);
+        button.hidden = infinite ? !(allowInfinite && button.dataset.method === 'InfinitePay') : quote.valor <= 0 || !allowed.includes(button.dataset.method);
         if (button.dataset.method === 'Cartao') button.textContent = quote.parcelas_cartao_max > 1 ? `Cartão de crédito — até ${quote.parcelas_cartao_max}x` : 'Cartão de crédito — à vista';
       });
       const terms = root.querySelector('[data-k8-payment-terms]');
       if (terms) {
-        terms.hidden = quote.valor <= 0 || !allowed.includes('Cartao');
-        terms.textContent = terms.hidden ? '' : `Cartão: ${quote.parcelas_cartao_max > 1 ? `até ${quote.parcelas_cartao_max} parcelas` : 'pagamento à vista'}${quote.parcelamento_ate ? ` até ${quote.parcelamento_ate}` : ''}. Escolha as parcelas no checkout da K8.`;
+        terms.hidden = quote.valor <= 0 || (!infinite && !allowed.includes('Cartao'));
+        if (infinite) {
+          terms.textContent = allowInfinite ? (allowed.includes('Pix') ? 'Pix ou cartão de crédito. ' : 'Cartão de crédito. ') + 'Consulte as parcelas no checkout da InfinitePay.' : 'Consulte a secretaria para pagar este produto.';
+        } else {
+          terms.textContent = terms.hidden ? '' : `Cartão: ${quote.parcelas_cartao_max > 1 ? `até ${quote.parcelas_cartao_max} parcelas` : 'pagamento à vista'}${quote.parcelamento_ate ? ` até ${quote.parcelamento_ate}` : ''}. Escolha as parcelas no checkout da K8.`;
+        }
       }
       root.querySelector('.k8-methods').hidden = quote.valor <= 0;
       root.querySelector('[data-method=Cortesia]').hidden = quote.valor > 0;
@@ -306,6 +316,9 @@
       card.append(node('h3', order.pagamento === 'Paga' ? 'Pagamento confirmado' : order.status === 'verificacao' || order.status === 'iniciado' ? 'Pedido em conferência' : 'Aguardando pagamento'));
       card.append(node('p', `Pedido #${order.id} · ${money(order.valor)} · ${order.metodo}`));
       if (order.parcelas_cartao_max) card.append(node('p', `Cartão: limite de ${order.parcelas_cartao_max} parcela(s) registrado neste pedido.`, 'k8-muted'));
+      if (order.metodo === 'Cartao' && order.parcelas_pagas) card.append(node('p', 'Pagamento em ' + order.parcelas_pagas + 'x.'));
+      if (order.checkout_expirado) card.append(node('p', 'O prazo deste link terminou. Fale com a secretaria para conferir o pedido e solicitar outro link.'));
+      if (order.outro_comprador && order.pagamento !== 'Paga') card.append(node('p', 'O responsável que iniciou este pedido pode continuar o pagamento.'));
       if (order.valor_original > order.valor) {
         const original = node('p', 'Valor original: ', 'k8-muted');
         original.append(node('del', money(order.valor_original)));
@@ -323,11 +336,12 @@
         }
       }
       if (order.redirect) {
-        const link = node('a', 'Continuar pagamento na K8', 'k8-btn');
+        const label = 'Continuar pagamento na ' + (order.provedor || 'K8');
+        const link = node('a', label, 'k8-btn');
         link.href = order.redirect;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
-        link.setAttribute('aria-label', 'Continuar pagamento na K8 (abre em nova janela)');
+        link.setAttribute('aria-label', label + ' (abre em nova janela)');
         card.append(link);
         card.append(node('p', 'O pagamento abre em outra janela. Depois, volte aqui para acompanhar a confirmação.', 'k8-muted'));
       }
@@ -377,6 +391,7 @@
       state.token = student.token;
       state.coupon = '';
       state.emailLoaded = false;
+      if (phone) phone.value = '';
       clearTimeout(contactTimer);
       if (emailInput) emailInput.value = '';
       if (reminderInput) reminderInput.checked = false;
@@ -458,18 +473,20 @@
         }
       }
       clearTimeout(contactTimer);
-      const paymentWindow = button.dataset.method === 'Cortesia' ? null : preparePaymentWindow();
+      const method = button.dataset.method;
+      const extra = method === 'InfinitePay' && phone && !phoneBox.hidden ? {infinitepay_telefone: phone.value.trim()} : {};
+      const paymentWindow = method === 'Cortesia' ? null : preparePaymentWindow(method === 'InfinitePay' ? 'InfinitePay' : 'K8');
       busy(checkout, true);
       notice(root, 'Registrando pedido. Aguarde…', true);
       try {
-        const order = await request('checkout', {metodo: button.dataset.method, cupom: state.coupon, chave_preco: state.priceKey, ...contactFields(), ...addressFields(button.dataset.method)});
+        const order = await request('checkout', {metodo: method, cupom: state.coupon, chave_preco: state.priceKey, ...contactFields(), ...addressFields(method), ...extra});
         notice(root, '');
         renderOrder(order);
         if (order.redirect) {
           const opened = openPaymentWindow(paymentWindow, order.redirect);
           notice(root, opened
             ? 'O pagamento foi aberto em outra janela. Volte aqui depois de pagar para acompanhar a confirmação.'
-            : 'Para abrir o pagamento em uma nova janela, clique em “Continuar pagamento na K8”.', true);
+            : 'Para abrir o pagamento em uma nova janela, clique em “Continuar pagamento na ' + (order.provedor || 'K8') + '”.', true);
         } else closePaymentWindow(paymentWindow);
       } catch (error) {
         closePaymentWindow(paymentWindow);

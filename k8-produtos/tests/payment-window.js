@@ -50,11 +50,11 @@ async function runPaymentWindowTests(source, executeScript) {
     root.selectors['.k8-notice'] = notice;
     root.selectors['[name=cupom]'] = coupon;
     root.selectors['.k8-methods'] = methods;
-    const buttons = ['Pix', 'Boleto', 'Cartao', 'Cortesia'].map(method => {
+    const buttons = ['Pix', 'Boleto', 'Cartao', 'Cortesia', 'InfinitePay'].map(method => {
       const button = new Element('button'); button.dataset.method = method; return button;
     });
     root.selectors['[data-method=Cortesia]'] = buttons[3];
-    root.querySelectorAll = selector => selector === '[data-method]' ? buttons : selector === '.k8-methods [data-method]' ? buttons.slice(0, 3) : [];
+    root.querySelectorAll = selector => selector === '[data-method]' ? buttons : selector === '.k8-methods [data-method]' ? buttons.filter(button => button.dataset.method !== 'Cortesia') : [];
     elements.checkout.buttons = buttons;
     elements.checkout.hidden = true;
     const doc = new Element('document');
@@ -62,6 +62,11 @@ async function runPaymentWindowTests(source, executeScript) {
     doc.querySelectorAll = selector => selector === '[data-k8-product]' ? [root] : [];
     const win = new Element('window');
     const env = {root, elements, notice, buttons, doc, win, windows: [], trace: [], currentOrder: null, available: true};
+    env.phoneBox = new Element('label');
+    env.phone = new Element('input');
+    env.phone.value = '';
+    env.phoneBox.selectors.input = env.phone;
+    root.selectors['[data-k8-infinite-phone]'] = env.phoneBox;
     if (options.payBoleto) {
       env.addressBox = new Element('fieldset'); env.addressBox.hidden = true; env.addressBox.disabled = true;
       env.addressInputs = ['cep','endereco','numero','bairro','cidade','uf','complemento'].map(name => {
@@ -119,12 +124,14 @@ async function runPaymentWindowTests(source, executeScript) {
       else if (op === 'quote') data = {
         chave_preco: 'cotacao-teste', original: 100, valor: options.free ? 0 : 90, cupom: '',
         endereco_boleto: Boolean(options.payBoleto),
-        formas_pagamento: ['Pix', 'Boleto', 'Cartao'], parcelas_cartao_max: 6, refresh_after: 300,
+        gateway: options.infinite ? 'infinitepay' : 'pay', telefone_cadastrado: Boolean(options.savedPhone),
+        formas_pagamento: options.methods || ['Pix', 'Boleto', 'Cartao'], parcelas_cartao_max: 6, refresh_after: 300,
         email_checkout: options.email ? {ativo: options.emailActive !== false, obrigatorio: options.emailRequired !== false,
-          lembrete_disponivel: true, email: options.prefill || '', lembrete: Boolean(options.reminder)} : undefined
+          lembrete_disponivel: options.emailActive !== false, email: options.prefill || '', lembrete: Boolean(options.reminder)} : undefined
       };
       else if (op === 'checkout') {
         env.checkoutMethod = request.body.get('metodo');
+        env.checkoutPhone = request.body.get('infinitepay_telefone');
         env.checkoutAddress = Object.fromEntries(['cep','endereco','numero','bairro','cidade','uf','complemento'].map(name => [name, request.body.get('pay_' + name)]));
         env.checkoutContact = {email: request.body.get('email_responsavel'), reminder: request.body.get('lembrete_email')};
         await gate;
@@ -274,6 +281,31 @@ async function runPaymentWindowTests(source, executeScript) {
     await env.pay(method);
     check(env.addressBox.hidden && env.addressBox.disabled && env.windows.length === 1, 'Endereço não bloqueia nem aparece para ' + method);
     check(Object.values(env.checkoutAddress).every(value => value === null), 'Endereço não é enviado no pagamento por ' + method);
+  }
+  {
+    const destination = 'https://checkout.infinitepay.com.br/fixture/pedido';
+    const env = await fixture({infinite: true, email: true, emailActive: false, emailRequired: false,
+      methods: ['Pix', 'Cartao'], order: {...pendingOrder('InfinitePay'), provedor: 'InfinitePay', redirect: destination}});
+    check(env.buttons.filter(button => !button.hidden).map(button => button.dataset.method).join() === 'InfinitePay', 'O produto abre um único checkout da InfinitePay.');
+    check(!env.phoneBox.hidden && !env.emailBox.hidden && !env.emailInput.required, 'Contato opcional disponível para preencher o checkout.');
+    check(env.root.selectors['[data-k8-reminder-label]'].hidden, 'E-mail de checkout não ativa lembretes.');
+    check(!env.elements['payment-terms'].textContent.includes('6x'), 'Parcelas da K8 não devem ser anunciadas na InfinitePay.');
+    env.emailInput.value = 'familia@example.invalid';
+    await env.emailInput.dispatch('blur');
+    env.phone.value = '(11) 99888-7766';
+    await env.pay('InfinitePay');
+    check(env.checkoutMethod === 'InfinitePay' && env.checkoutPhone === env.phone.value && env.checkoutContact.email === env.emailInput.value, 'O checkout recebe contato e provedor da compra.');
+    check(!env.trace.includes('save_cart'), 'Pré-preencher o e-mail não inscreve o responsável em lembretes.');
+    check(env.windows[0].document.title.includes('InfinitePay') && env.windows[0].url === destination && env.link()?.href === destination, 'Pagamento e link de continuação usam a InfinitePay.');
+  }
+  {
+    const env = await fixture({infinite: true, savedPhone: true});
+    await env.pay('InfinitePay');
+    check(env.phoneBox.hidden && env.checkoutPhone === null, 'Telefone já cadastrado dispensa digitação.');
+  }
+  {
+    const env = await fixture({infinite: true, methods: []});
+    check(env.buttons.every(button => button.hidden) && env.elements['payment-terms'].textContent.includes('secretaria'), 'Produto incompatível não oferece checkout.');
   }
   return checks;
 }

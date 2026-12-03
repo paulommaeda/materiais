@@ -96,6 +96,21 @@ final class Students
         return array_values($result);
     }
 
+    public static function checkout_phone(array $person): string
+    {
+        global $wpdb;
+        if (!self::uses_builtin()) return '';
+        $link = $wpdb->get_row($wpdb->prepare("SELECT telefone,telefone_status FROM {$wpdb->prefix}sba_guardians WHERE BINARY ra=BINARY %s AND cpf=%s",
+            $person['ra'], $person['cpf_resp']));
+        if ($link) return $link->telefone_status === 'valid' ? StudentImport::phone($link->telefone) : '';
+        $row = $wpdb->get_row($wpdb->prepare("SELECT cpf_resp1,cpf_resp2,telefone_resp1,telefone_resp2 FROM {$wpdb->prefix}lista_alunos_v4 WHERE BINARY ra=BINARY %s", $person['ra']));
+        if (!$row) return '';
+        foreach ([1, 2] as $slot) {
+            if (Support::cpf((string) $row->{'cpf_resp' . $slot}) === $person['cpf_resp']) return StudentImport::phone($row->{'telefone_resp' . $slot});
+        }
+        return '';
+    }
+
     public static function all(): array
     {
         global $wpdb;

@@ -1,6 +1,16 @@
 # BMT Comercial — materiais e eventos para escolas
 
-Site WordPress com um plugin unificado e um tema próprio. Cadastro e importação de alunos, catálogo público, compra por aluno, pagamentos K8, cupons, estoque e entregas ficam no mesmo sistema.
+Site WordPress com cadastro e importação de alunos, catálogo público, compra por aluno, cupons, estoque e entregas. O plugin oferece K8 e InfinitePay.
+
+## Checkout opcional da InfinitePay na versão 2.9.0
+
+Em **K8 Produtos → Configurações**, preencha a InfiniteTag e a chave de API da sua conta. É possível guardar as credenciais enquanto usa a K8. Para usar a InfinitePay, habilite o Checkout Integrado na sua conta, selecione **InfinitePay** em **Novas compras → Provedor de pagamento** e salve. Para voltar à K8, selecione novamente **K8 PAY** ou **K8 COB**. Cada pedido guarda o seu provedor.
+
+O plugin envia o preço final calculado pelas regras de produto, turma, promoção e cupom. O link aceita um pagamento e vence no primeiro prazo aplicável entre produto, promoção e cupom. O nome do responsável, o e-mail informado na compra e o telefone vinculado àquele CPF e aluno seguem preenchidos quando disponíveis. A família pode completar os dados e verificar o contato na InfinitePay.
+
+O cartão deve estar habilitado no produto. O Pix também aparece se estiver habilitado. Boleto e limites de parcelas por data são recursos dos modos K8. No modo InfinitePay, as parcelas e as taxas seguem a conta do lojista.
+
+O aviso de pagamento chega ao WordPress por HTTPS, mesmo quando a família fecha o navegador. O plugin confirma a transação e o valor original em `/payment_check`. Se for preciso conferir um pagamento manualmente, abra o pedido no painel e use **Conferir pagamento na InfinitePay** com a transação e a fatura. Os e-mails seguem as preferências de cada produto. [Documentação da InfinitePay](https://www.infinitepay.io/checkout-documentacao).
 
 ## Pagamentos PAY e atualização pelo WordPress
 
@@ -15,7 +25,7 @@ A conferência PAY usa **Tipo** e **TipoPagamento** para reconhecer cartão, Pix
 ## Instalar
 
 1. Faça backup do WordPress e do banco antes de migrar os plugins anteriores.
-2. Baixe [k8-produtos-2.8.5.zip](https://raw.githubusercontent.com/paulommaeda/materiais/main/dist/k8-produtos-2.8.5.zip) e instale em **Plugins → Adicionar plugin → Enviar plugin**. Se já usa a versão 2.0.0, substitua por esta uma vez para habilitar o canal de atualização.
+2. Baixe [k8-produtos-2.9.0.zip](https://raw.githubusercontent.com/paulommaeda/materiais/main/dist/k8-produtos-2.9.0.zip) e instale em **Plugins → Adicionar plugin → Enviar plugin**. Se já usa a versão 2.0.0, substitua por esta uma vez para habilitar o canal de atualização.
 3. Baixe [bmt-educacional-1.0.0.zip](https://raw.githubusercontent.com/paulommaeda/materiais/main/dist/bmt-educacional-1.0.0.zip), instale em **Aparência → Temas → Adicionar tema → Enviar tema** e ative **BMT Educacional**.
 4. Abra **K8 Produtos → Alunos**. A base anterior `lista_alunos_v4` e os vínculos de `sba_guardians` são reaproveitados. Importe o CSV quando precisar atualizar o cadastro.
 5. Em **K8 Produtos → Produtos e preços**, abra ou crie um produto, selecione suas turmas e cadastre categoria, descrição, imagem opcional e preço normal do produto. Marque **Exibir este produto na home e no catálogo**.

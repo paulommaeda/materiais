@@ -604,3 +604,4 @@ $typed_dashboard = Views::dashboard_shortcode([]);
 pay_check(strpos($typed_dashboard, 'Tipo da transação: cartao') !== false && strpos($typed_dashboard, 'Tipo de pagamento: não definido') !== false, 'painel mostra o campo que identificou o cartão mesmo quando o outro não está definido');
 pay_check($wpdb->last_error === '', 'validação termina sem erro SQL');
 echo "$checks verificações de integração PAY aprovadas.\n";
+require __DIR__ . '/infinitepay-integration.php';
